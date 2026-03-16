@@ -1,0 +1,156 @@
+
+# SegFormer B4 Segmentation Config
+# Updated: added DDS1 positive subfolders, focal_dice loss, tuned postprocess
+
+model:
+  variant: "b4"                     # b0|b1|b2|b3|b4|b5
+  num_classes: 2                    # background + bacilli
+  drop_path_rate: 0.1
+  pretrained_weights: "/home/mpq3kor/t24157/mit_b4.pth"          # path to pretrained MiT-B4 encoder weights
+
+data:
+  data_root: "/home/mpq3kor/t24157/DDS3"
+  image_size: 400
+  batch_size: 32
+  num_workers: 4
+  cache_in_ram: true
+
+  train_subfolders:
+    # ── DDS3 negatives ──────────────────────────────────────────────
+    - "100_ NEGATIVE"
+    - "90_ NEGATIVE"
+    - "50_ NEGATIVE"
+    # ── DDS1 positives (moved into DDS3) ────────────────────────────
+    - "SCANTY_POSITIVE"             # scanty: 1-9 bacilli total
+    - "1PLUS_POSITIVE"              # 1+: 10-99 bacilli per field
+    - "2PLUS_POSITIVE"              # 2+: 1-10 bacilli per field
+    - "3PLUS_POSITIVE"              # 3+: >10 bacilli per field
+
+  val_subfolders:
+    - "50_ NEGATIVE"
+    - "SCANTY_POSITIVE"
+    - "1PLUS_POSITIVE"
+    - "2PLUS_POSITIVE"
+    - "3PLUS_POSITIVE"
+
+  test_subfolders:
+    - "50_ NEGATIVE"
+    - "SCANTY_POSITIVE"
+    - "1PLUS_POSITIVE"
+    - "2PLUS_POSITIVE"
+    - "3PLUS_POSITIVE"
+
+  subfolder_weights:
+    # ── DDS3 negatives: reduced from 2.5 — model already knows these ─
+    "100_ NEGATIVE":    1.0
+    "90_ NEGATIVE":     1.0
+    "50_ NEGATIVE":     1.0
+    # ── DDS1 positives: upweighted to balance class distribution ─────
+    "SCANTY_POSITIVE":  3.5         # hardest grade — slightly upweighted
+    "1PLUS_POSITIVE":   2.5         # most clinically important
+    "2PLUS_POSITIVE":   2.5
+    "3PLUS_POSITIVE":   2.0         # easiest — model learns these fastest
+
+training:
+  epochs: 100
+  lr: 3.0e-5
+  encoder_lr_mult: 0.1
+  weight_decay: 0.01
+  warmup_epochs: 5
+  grad_clip: 1.0
+  patience: 30
+  save_every: 10
+  amp: true
+  multi_gpu: true
+  loss:
+    type: "focal_tversky"           # best for tiny structures + extreme pixel imbalance
+    tversky_alpha: 0.3              # FP penalty
+    tversky_beta:  0.7              # FN penalty — higher = fewer missed bacilli
+    tversky_gamma: 0.75             # focal modulation — <1 focuses on hard examples
+
+postprocess:
+  conf_threshold: 0.50             # was 0.80 — was suppressing true positives
+  min_area: 70                     # was 20  — removes noise/debris blobs
+  connectivity: 2
+
+inference:
+  output_dir: "${OUTPUT_DIR:./outputs/segformer}"
+
+seed: 42
+ckpt_dir: "${CKPT_DIR:./checkpoints}"
+log_dir: "${LOG_DIR:./logs}"
+
+
+# ── Sliding-window patching ────────────────────────────────────────────────
+use_patching: true       # false → plain resize (fast but lossy on large images)
+patch_size: 512          # tile size fed to model
+patch_overlap: 128        # overlap between tiles in pixels
+patch_blend: true        # gaussian blend on overlaps; false = hard max-vote
+
+# ── Parallelism ────────────────────────────────────────────────────────────
+tile_batch_size: 32       # tiles per GPU forward pass — tune to VRAM:   
+                          #   24 GB → 16–32
+num_workers: 16           # CPU workers for image file I/O only
+                          #   0 = single process (use when debugging)
+# ──────────────────────────────────────────────────────────────────────────
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Augmentation
+# All values here are passed directly to get_train_transforms() in dataset.py.
+# Val and test transforms are fixed (normalize only) — not affected by this.
+# ──────────────────────────────────────────────────────────────────────────────
+augmentation:
+ 
+  # ── Spatial ──────────────────────────────────────────────────────────────
+  random_crop_scale: [0.4, 1.0]    # zoom range for RandomResizedCrop
+  flip_p: 0.5                      # probability for horizontal and vertical flip
+  rotate90_p: 0.5                  # probability for 90-degree rotation
+  rotate_limit: 45                 # max degrees for free rotation
+  rotate_p: 0.4                    # probability for free rotation
+  perspective_p: 0.3               # slight perspective warp
+  elastic_alpha: 60                # elastic deformation strength
+  elastic_sigma: 6                 # elastic deformation smoothness
+  elastic_p: 0.3                   # probability for elastic deformation
+                                   # ↑ increase to 0.5 if slides vary in flatness
+ 
+  # ── Colour / stain variation ──────────────────────────────────────────────
+  # These are the most important augmentations for ZN-stained microscopy.
+  # They simulate batch-to-batch stain variation across slides and labs.
+  color_p: 0.6                     # probability of applying colour jitter block
+  jitter_brightness: 0.3           # ↑ increase if slides vary a lot in exposure
+  jitter_contrast: 0.3
+  jitter_saturation: 0.2
+  jitter_hue: 0.08                 # keep low — ZN hue is diagnostically meaningful
+  brightness_limit: 0.25
+  contrast_limit: 0.25
+ 
+  clahe_p: 0.3                     # local contrast enhancement — good for faint bacilli
+  clahe_clip: 4.0                  # higher = more aggressive enhancement
+ 
+  hsv_p: 0.3                       # hue/saturation/value shift
+  hsv_hue: 10                      # keep low for ZN stain consistency
+  hsv_sat: 20
+  hsv_val: 20
+ 
+  channel_shuffle_p: 0.1           # rare colour channel swap — helps generalisation
+ 
+  # ── Noise / blur ──────────────────────────────────────────────────────────
+  # Simulates microscope focus variation and sensor noise.
+  noise_p: 0.5                     # probability of applying noise block
+  gauss_noise_var: [10.0, 50.0]    # gaussian noise variance range
+ 
+  blur_p: 0.35                     # probability of applying blur block
+  blur_limit: [3, 7]               # gaussian blur kernel range (must be odd)
+                                   # ↑ increase upper limit if out-of-focus slides common
+ 
+  # ── Compression artefacts ─────────────────────────────────────────────────
+  jpeg_p: 0.2                      # simulate JPEG compression (common in lab images)
+  jpeg_quality_low: 60
+  jpeg_quality_high: 95
+ 
+  # ── Occlusion / dropout ───────────────────────────────────────────────────
+  dropout_p: 0.2                   # randomly blacks out small regions
+  dropout_max_holes: 6             # max number of blacked-out patches
+  dropout_max_size: 32             # max size of each blacked-out patch (pixels)
+ 
