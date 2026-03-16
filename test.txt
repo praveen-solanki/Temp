@@ -1,0 +1,6 @@
+find out the possible problems which can cause the incorrect metrics calculations or results, i want to find out every things and need a fully correct code which doing everyhting perfectly and without any error so that the results and logs we get must be corrected and reliable and when i test of some real world data it must give the results just like the model performer on train, val and testing
+
+
+listing some problems and other details, think and reason find out are they real and need fix.
+
+go through every things and think about everyting
